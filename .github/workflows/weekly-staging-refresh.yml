@@ -12,6 +12,14 @@ on:
         default: true
         type: boolean
 
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   refresh-and-verify:
     name: Refresh Staging Data & Run E2E
@@ -27,18 +35,38 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Configure AWS credentials
+        if: ${{ (github.event_name == 'schedule' || inputs.reset_db == true) && secrets.STAGING_DB_URL != '' && secrets.AWS_ROLE_TO_ASSUME != '' }}
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Reset staging PostgreSQL database (optional)
         if: ${{ github.event_name == 'schedule' || inputs.reset_db == true }}
         env:
           STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+          EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME || 'kolipannai-dev-eks' }}
+          K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE || 'poultry-staging' }}
         run: |
           if [[ -z "${STAGING_DB_URL:-}" ]]; then
             echo "STAGING_DB_URL secret not set; skipping schema reset"
             exit 0
           fi
-          psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+          POD_NAME="db-reset-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'kubectl -n "$K8S_NAMESPACE" delete pod "$POD_NAME" --ignore-not-found >/dev/null 2>&1 || true' EXIT
+          # RDS lives in the private VPC; run psql from an ephemeral pod inside EKS.
           grep -v -E '^\\(restrict|unrestrict)' database/schema.sql | \
-            psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1
+            kubectl -n "$K8S_NAMESPACE" run "$POD_NAME" \
+              --rm -i --restart=Never \
+              --image=postgres:15-alpine \
+              --env="STAGING_DB_URL=${STAGING_DB_URL}" \
+              --command -- sh -c '
+                set -e
+                psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+                psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1
+              '
 
       - name: Seed synthetic data & run full E2E suite
         env:
