@@ -145,6 +145,7 @@ export interface Tenant {
   age_category_chick_max_weeks?: number;
   age_category_grower_max_weeks?: number;
   age_category_prelayer_max_weeks?: number;
+  feed_price_display_unit?: 'PER_BAG' | 'PER_KG';
   refresh_ttl_without_remember_hours?: number;
   refresh_ttl_with_remember_days?: number;
   created_at: string;
@@ -889,6 +890,7 @@ export interface FeedPriceValidationRow {
   quantity: number;
   amount: number;
   ledger_rate_per_kg: number;
+  sheet_price_id?: number;
   sheet_date?: string;
   sheet_bag_rate?: number;
   sheet_rate_per_kg?: number;

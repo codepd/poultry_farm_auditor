@@ -236,11 +236,15 @@ func TestIsValidAssignableRole(t *testing.T) {
 func TestNormalizeFeedItemName(t *testing.T) {
 	cases := map[string]string{
 		"LM":             "LAYER MASH",
+		"SYLO -L M":      "LAYER MASH",
 		"Layer Mash":     "LAYER MASH",
 		"PLM":            "PRE-LAYER MASH",
+		"SYLO - PLM":     "PRE-LAYER MASH",
 		"Pre Layer Mash": "PRE-LAYER MASH",
 		"GM":             "GROWER MASH",
+		"SYLO - G M":     "GROWER MASH",
 		"CM":             "CHICK MASH",
+		"SYLO - C M":     "CHICK MASH",
 		"Custom Feed":    "CUSTOM FEED",
 	}
 	for input, expected := range cases {

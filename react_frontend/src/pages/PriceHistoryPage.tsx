@@ -1,10 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import api, { FeedPriceValidationResult } from '../services/api';
+import api, { FeedPriceValidationResult, FeedPriceValidationRow, tenantsAPI } from '../services/api';
 import PriceLineChart from '../components/PriceHistory/PriceLineChart';
 import { parseDateValue } from '../utils/dateUtils';
 import './PriceHistoryPage.css';
+
+const FEED_BAG_WEIGHT_KG = 75;
+type FeedDisplayUnit = 'PER_BAG' | 'PER_KG';
+
+const toDisplayFeedPrice = (bagPrice: number, unit: FeedDisplayUnit): number =>
+  unit === 'PER_KG' ? Math.round((bagPrice / FEED_BAG_WEIGHT_KG) * 100) / 100 : bagPrice;
+
+const toCanonicalBagPrice = (inputPrice: number, unit: FeedDisplayUnit): number =>
+  unit === 'PER_KG' ? Math.round(inputPrice * FEED_BAG_WEIGHT_KG * 100) / 100 : inputPrice;
 
 interface PriceHistory {
   id: number;
@@ -39,9 +48,14 @@ const PriceHistoryPage: React.FC = () => {
   const [selectedEggItem, setSelectedEggItem] = useState<string>('');
   const [selectedFeedItem, setSelectedFeedItem] = useState<string>('');
   const [feedValidation, setFeedValidation] = useState<FeedPriceValidationResult | null>(null);
+  const [feedDisplayUnit, setFeedDisplayUnit] = useState<FeedDisplayUnit>(
+    (currentTenant as any)?.feed_price_display_unit === 'PER_KG' ? 'PER_KG' : 'PER_BAG'
+  );
+  const [savingFeedUnit, setSavingFeedUnit] = useState(false);
 
   // Check if user can edit (OWNER, CO_OWNER, ADMIN, or MANAGER role)
   const canEdit = Boolean(currentTenant && ['OWNER', 'CO_OWNER', 'ADMIN', 'MANAGER'].includes(currentTenant.role));
+  const canManageTenantUnit = Boolean(currentTenant && ['OWNER', 'CO_OWNER', 'ADMIN'].includes(currentTenant.role));
 
   // Get available years from prices
   const availableYears = React.useMemo(() => {
@@ -71,6 +85,42 @@ const PriceHistoryPage: React.FC = () => {
   useEffect(() => {
     fetchPrices();
   }, []);
+
+  useEffect(() => {
+    const tenantId = currentTenant?.tenant_id;
+    if (!tenantId || !tenantsAPI?.getTenant) return;
+    let active = true;
+    Promise.resolve(tenantsAPI.getTenant(tenantId))
+      .then((res) => {
+        if (!active) return;
+        const unit = res?.feed_price_display_unit ?? (res as any)?.data?.feed_price_display_unit;
+        if (unit === 'PER_KG' || unit === 'PER_BAG') {
+          setFeedDisplayUnit(unit);
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback to currentTenant/default
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentTenant?.tenant_id]);
+
+  const handleFeedDisplayUnitChange = async (nextUnit: FeedDisplayUnit) => {
+    const tenantId = currentTenant?.tenant_id;
+    if (!tenantId || nextUnit === feedDisplayUnit) return;
+    const prev = feedDisplayUnit;
+    setFeedDisplayUnit(nextUnit);
+    try {
+      setSavingFeedUnit(true);
+      await tenantsAPI.updateTenant(tenantId, { feed_price_display_unit: nextUnit });
+    } catch (err: any) {
+      setFeedDisplayUnit(prev);
+      setError(err?.response?.data?.error || 'Failed to update feed price display unit');
+    } finally {
+      setSavingFeedUnit(false);
+    }
+  };
 
   const fetchPrices = async () => {
     try {
@@ -103,10 +153,17 @@ const PriceHistoryPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...formData,
+        price:
+          formData.price_type === 'FEED'
+            ? toCanonicalBagPrice(formData.price, feedDisplayUnit)
+            : formData.price,
+      };
       if (editingPrice) {
-        await api.put(`/prices/${editingPrice.id}`, formData);
+        await api.put(`/prices/${editingPrice.id}`, payload);
       } else {
-        await api.post('/prices', formData);
+        await api.post('/prices', payload);
       }
       setShowAddForm(false);
       setEditingPrice(null);
@@ -128,9 +185,44 @@ const PriceHistoryPage: React.FC = () => {
       price_date: price.price_date,
       price_type: price.price_type,
       item_name: price.item_name,
-      price: price.price,
+      price:
+        price.price_type === 'FEED'
+          ? toDisplayFeedPrice(price.price, feedDisplayUnit)
+          : price.price,
     });
     setShowAddForm(true);
+  };
+
+  const handleAddFromValidationRow = (row: FeedPriceValidationRow) => {
+    setEditingPrice(null);
+    setFormData({
+      price_date: row.transaction_date,
+      price_type: 'FEED',
+      item_name: row.item_name,
+      price:
+        feedDisplayUnit === 'PER_KG'
+          ? row.ledger_rate_per_kg
+          : Math.round(row.ledger_rate_per_kg * FEED_BAG_WEIGHT_KG * 100) / 100,
+    });
+    setShowAddForm(true);
+  };
+
+  const handleEditFromValidationRow = (row: FeedPriceValidationRow) => {
+    if (!row.sheet_price_id) return;
+    const existing = prices.find((p) => p.id === row.sheet_price_id);
+    if (existing) {
+      handleEdit(existing);
+      return;
+    }
+    handleEdit({
+      id: row.sheet_price_id,
+      tenant_id: currentTenant?.tenant_id || '',
+      price_date: row.sheet_date || row.transaction_date,
+      price_type: 'FEED',
+      item_name: row.item_name,
+      price: row.sheet_bag_rate || 0,
+      created_at: '',
+    });
   };
 
   const handleDelete = async (id: number) => {
@@ -147,8 +239,9 @@ const PriceHistoryPage: React.FC = () => {
 
   const handleChartPointClick = (price: PriceHistory) => {
     if (canEdit && price.id !== 0) {
-      // Only allow editing of actual price entries, not calculated monthly averages
-      handleEdit(price);
+      // Look up canonical price record in case chart displayed converted per-kg feed price
+      const canonical = prices.find((p) => p.id === price.id) || price;
+      handleEdit(canonical);
     }
   };
 
@@ -228,6 +321,14 @@ const PriceHistoryPage: React.FC = () => {
     p.price_type === 'FEED' &&
     (!selectedFeedItem || selectedFeedItem === 'ALL' || p.item_name === selectedFeedItem)
   );
+  const displayFeedPrices = React.useMemo(
+    () =>
+      feedPrices.map((p) => ({
+        ...p,
+        price: toDisplayFeedPrice(p.price, feedDisplayUnit),
+      })),
+    [feedPrices, feedDisplayUnit]
+  );
 
   return (
     <div className="price-history-page">
@@ -305,7 +406,13 @@ const PriceHistoryPage: React.FC = () => {
                 />
               </div>
               <div className="form-group">
-                <label>Price (₹)</label>
+                <label>
+                  {formData.price_type === 'FEED'
+                    ? feedDisplayUnit === 'PER_KG'
+                      ? 'Price (₹ / kg)'
+                      : `Price (₹ / ${FEED_BAG_WEIGHT_KG}kg bag)`
+                    : 'Price (₹)'}
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -315,6 +422,13 @@ const PriceHistoryPage: React.FC = () => {
                   aria-label="Price amount"
                   required
                 />
+                {formData.price_type === 'FEED' && formData.price > 0 && (
+                  <small style={{ color: '#475569', marginTop: '0.25rem', display: 'block' }}>
+                    {feedDisplayUnit === 'PER_KG'
+                      ? `${FEED_BAG_WEIGHT_KG}kg bag rate: ₹${(formData.price * FEED_BAG_WEIGHT_KG).toFixed(2)}`
+                      : `Per kg rate: ₹${(formData.price / FEED_BAG_WEIGHT_KG).toFixed(2)}/kg`}
+                  </small>
+                )}
               </div>
             </div>
             <div className="form-actions">
@@ -445,7 +559,9 @@ const PriceHistoryPage: React.FC = () => {
             <div className="chart-pane">
               <div className="pane-header pane-header-row">
                 <div>
-                  <h2>{t('prices.feedPrices')}</h2>
+                  <h2>
+                    {t('prices.feedPrices')} ({feedDisplayUnit === 'PER_KG' ? '₹/kg' : `₹/${FEED_BAG_WEIGHT_KG}kg bag`})
+                  </h2>
                   <p className="pane-subtitle">
                     {yearOnYearMode 
                       ? `Year-on-year comparison: ${selectedYears.join(' vs ')}`
@@ -457,26 +573,48 @@ const PriceHistoryPage: React.FC = () => {
                     }
                   </p>
                 </div>
-                {feedItemNames.length > 0 && (
-                  <div className="pane-filter-control">
-                    <label htmlFor="feed-item-select">Feed Type:</label>
-                    <select
-                      id="feed-item-select"
-                      aria-label="Select Feed Type"
-                      className="year-select"
-                      value={selectedFeedItem}
-                      onChange={(e) => setSelectedFeedItem(e.target.value)}
-                    >
-                      {feedItemNames.map(item => (
-                        <option key={item} value={item}>{tItem(item)}</option>
-                      ))}
-                      <option value="ALL">All Feed Types</option>
-                    </select>
-                  </div>
-                )}
+                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {canManageTenantUnit && (
+                    <div className="view-toggle" role="group" aria-label="Feed price display unit">
+                      <button
+                        type="button"
+                        disabled={savingFeedUnit}
+                        className={feedDisplayUnit === 'PER_BAG' ? 'active' : ''}
+                        onClick={() => handleFeedDisplayUnitChange('PER_BAG')}
+                      >
+                        Per Bag (75kg)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingFeedUnit}
+                        className={feedDisplayUnit === 'PER_KG' ? 'active' : ''}
+                        onClick={() => handleFeedDisplayUnitChange('PER_KG')}
+                      >
+                        Per Kg
+                      </button>
+                    </div>
+                  )}
+                  {feedItemNames.length > 0 && (
+                    <div className="pane-filter-control">
+                      <label htmlFor="feed-item-select">Feed Type:</label>
+                      <select
+                        id="feed-item-select"
+                        aria-label="Select Feed Type"
+                        className="year-select"
+                        value={selectedFeedItem}
+                        onChange={(e) => setSelectedFeedItem(e.target.value)}
+                      >
+                        {feedItemNames.map(item => (
+                          <option key={item} value={item}>{tItem(item)}</option>
+                        ))}
+                        <option value="ALL">All Feed Types</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
               </div>
               <PriceLineChart
-                prices={feedPrices}
+                prices={displayFeedPrices}
                 priceType="FEED"
                 selectedYears={yearOnYearMode ? selectedYears : (selectedYear ? [selectedYear] : undefined)}
                 onPointClick={handleChartPointClick}
@@ -525,6 +663,7 @@ const PriceHistoryPage: React.FC = () => {
                         <th>Sheet ₹/kg (÷ 75)</th>
                         <th>Diff</th>
                         <th>Status</th>
+                        {canEdit && <th>Actions</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -560,6 +699,41 @@ const PriceHistoryPage: React.FC = () => {
                               {row.status}
                             </span>
                           </td>
+                          {canEdit && (
+                            <td>
+                              {row.status === 'NO_SHEET_RATE' ? (
+                                <button
+                                  type="button"
+                                  className="edit-btn"
+                                  onClick={() => handleAddFromValidationRow(row)}
+                                  title="Add sheet rate entry from ledger rate"
+                                >
+                                  + Add Sheet Rate
+                                </button>
+                              ) : row.sheet_price_id ? (
+                                <div className="action-buttons">
+                                  <button
+                                    type="button"
+                                    className="edit-btn"
+                                    onClick={() => handleEditFromValidationRow(row)}
+                                    title="Edit matched sheet rate"
+                                  >
+                                    ✏️
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="delete-btn"
+                                    onClick={() => handleDelete(row.sheet_price_id!)}
+                                    title="Delete matched sheet rate"
+                                  >
+                                    🗑️
+                                  </button>
+                                </div>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -685,8 +859,30 @@ const PriceHistoryPage: React.FC = () => {
             </div>
           </div>
           <div className="table-pane">
-            <div className="pane-header">
-              <h2>{t('prices.feedPrices')}</h2>
+            <div className="pane-header pane-header-row">
+              <h2>
+                {t('prices.feedPrices')} ({feedDisplayUnit === 'PER_KG' ? '₹/kg' : `₹/${FEED_BAG_WEIGHT_KG}kg bag`})
+              </h2>
+              {canManageTenantUnit && (
+                <div className="view-toggle" role="group" aria-label="Feed price display unit">
+                  <button
+                    type="button"
+                    disabled={savingFeedUnit}
+                    className={feedDisplayUnit === 'PER_BAG' ? 'active' : ''}
+                    onClick={() => handleFeedDisplayUnitChange('PER_BAG')}
+                  >
+                    Per Bag (75kg)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingFeedUnit}
+                    className={feedDisplayUnit === 'PER_KG' ? 'active' : ''}
+                    onClick={() => handleFeedDisplayUnitChange('PER_KG')}
+                  >
+                    Per Kg
+                  </button>
+                </div>
+              )}
             </div>
             <div className="price-groups">
               {Object.entries(groupedPrices)
@@ -704,7 +900,9 @@ const PriceHistoryPage: React.FC = () => {
                           <div key={price.id} className="price-mobile-card">
                             <div className="price-mobile-header">
                               <span className="price-mobile-date">{formatPriceDate(price)}</span>
-                              <span className="price-mobile-value">₹{price.price.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                              <span className="price-mobile-value">
+                                ₹{toDisplayFeedPrice(price.price, feedDisplayUnit).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              </span>
                             </div>
                             <div className="price-mobile-created">{formatCreatedAt(price)}</div>
                             {canEdit && (
@@ -733,7 +931,7 @@ const PriceHistoryPage: React.FC = () => {
                           <thead>
                             <tr>
                               <th>Date</th>
-                              <th>Price (₹)</th>
+                              <th>{feedDisplayUnit === 'PER_KG' ? 'Price (₹/kg)' : `Price (₹/${FEED_BAG_WEIGHT_KG}kg bag)`}</th>
                               <th>Created At</th>
                               {canEdit && <th>Actions</th>}
                             </tr>
@@ -742,7 +940,9 @@ const PriceHistoryPage: React.FC = () => {
                             {sortedItems.map((price) => (
                               <tr key={price.id}>
                                 <td>{formatPriceDate(price)}</td>
-                                <td>₹{price.price.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                <td>
+                                  ₹{toDisplayFeedPrice(price.price, feedDisplayUnit).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                                </td>
                                 <td>{formatCreatedAt(price)}</td>
                                 {canEdit && (
                                   <td>

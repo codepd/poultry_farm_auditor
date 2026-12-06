@@ -65,6 +65,7 @@ func GetTenants(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(date_format, '') AS date_format,
 			       COALESCE(timezone, 'Asia/Kolkata') AS timezone,
 			       COALESCE(egg_price_reference_zone, 'Namakkal') AS egg_price_reference_zone,
+			       COALESCE(feed_price_display_unit, 'PER_BAG') AS feed_price_display_unit,
 			       COALESCE(financial_year_start_month, 4) AS financial_year_start_month,
 			       capacity, 
 			       age_category_chick_max_weeks, age_category_grower_max_weeks, age_category_prelayer_max_weeks,
@@ -82,6 +83,7 @@ func GetTenants(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(t.date_format, '') AS date_format,
 			       COALESCE(t.timezone, 'Asia/Kolkata') AS timezone,
 			       COALESCE(t.egg_price_reference_zone, 'Namakkal') AS egg_price_reference_zone,
+			       COALESCE(t.feed_price_display_unit, 'PER_BAG') AS feed_price_display_unit,
 			       COALESCE(t.financial_year_start_month, 4) AS financial_year_start_month,
 			       t.capacity,
 			       t.age_category_chick_max_weeks, t.age_category_grower_max_weeks, t.age_category_prelayer_max_weeks,
@@ -91,7 +93,7 @@ func GetTenants(w http.ResponseWriter, r *http.Request) {
 			INNER JOIN tenant_hierarchy th ON t.parent_id = th.id
 		)
 		SELECT id, parent_id, name, location, country_code, currency, 
-		       number_format, date_format, timezone, egg_price_reference_zone, financial_year_start_month, capacity,
+		       number_format, date_format, timezone, egg_price_reference_zone, feed_price_display_unit, financial_year_start_month, capacity,
 		       age_category_chick_max_weeks, age_category_grower_max_weeks, age_category_prelayer_max_weeks,
 		       refresh_ttl_without_remember_hours, refresh_ttl_with_remember_days,
 		       created_at, updated_at
@@ -116,7 +118,7 @@ func GetTenants(w http.ResponseWriter, r *http.Request) {
 		err := rows.Scan(
 			&tenant.ID, &parentID, &tenant.Name, &tenant.Location,
 			&tenant.CountryCode, &tenant.Currency, &tenant.NumberFormat,
-			&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FinancialYearStartMonth, &capacity,
+			&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FeedPriceDisplayUnit, &tenant.FinancialYearStartMonth, &capacity,
 			&chickMaxWeeks, &growerMaxWeeks, &preLayerMaxWeeks,
 			&refreshWithoutRememberHours, &refreshWithRememberDays,
 			&tenant.CreatedAt, &tenant.UpdatedAt,
@@ -206,6 +208,7 @@ func GetTenant(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(date_format, '') AS date_format,
 		       COALESCE(timezone, 'Asia/Kolkata') AS timezone,
 		       COALESCE(egg_price_reference_zone, 'Namakkal') AS egg_price_reference_zone,
+		       COALESCE(feed_price_display_unit, 'PER_BAG') AS feed_price_display_unit,
 		       COALESCE(financial_year_start_month, 4) AS financial_year_start_month,
 		       capacity,
 		       age_category_chick_max_weeks, age_category_grower_max_weeks, age_category_prelayer_max_weeks,
@@ -216,7 +219,7 @@ func GetTenant(w http.ResponseWriter, r *http.Request) {
 	`, tenantID).Scan(
 		&tenant.ID, &parentID, &tenant.Name, &tenant.Location,
 		&tenant.CountryCode, &tenant.Currency, &tenant.NumberFormat,
-		&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FinancialYearStartMonth, &capacity,
+		&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FeedPriceDisplayUnit, &tenant.FinancialYearStartMonth, &capacity,
 		&chickMaxWeeks, &growerMaxWeeks, &preLayerMaxWeeks,
 		&refreshWithoutRememberHours, &refreshWithRememberDays,
 		&tenant.CreatedAt, &tenant.UpdatedAt,
@@ -365,6 +368,7 @@ func CreateTenant(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(date_format, '') AS date_format,
 		       COALESCE(timezone, 'Asia/Kolkata') AS timezone,
 		       COALESCE(egg_price_reference_zone, 'Namakkal') AS egg_price_reference_zone,
+		       COALESCE(feed_price_display_unit, 'PER_BAG') AS feed_price_display_unit,
 		       COALESCE(financial_year_start_month, 4) AS financial_year_start_month,
 		       capacity,
 		       age_category_chick_max_weeks, age_category_grower_max_weeks, age_category_prelayer_max_weeks,
@@ -375,7 +379,7 @@ func CreateTenant(w http.ResponseWriter, r *http.Request) {
 	`, tenantID).Scan(
 		&tenant.ID, &parentID, &tenant.Name, &tenant.Location,
 		&tenant.CountryCode, &tenant.Currency, &tenant.NumberFormat,
-		&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FinancialYearStartMonth, &capacity,
+		&tenant.DateFormat, &tenant.Timezone, &tenant.EggPriceReferenceZone, &tenant.FeedPriceDisplayUnit, &tenant.FinancialYearStartMonth, &capacity,
 		&chickMaxWeeks, &growerMaxWeeks, &preLayerMaxWeeks,
 		&refreshWithoutRememberHours, &refreshWithRememberDays,
 		&tenant.CreatedAt, &tenant.UpdatedAt,
@@ -503,6 +507,16 @@ func UpdateTenant(w http.ResponseWriter, r *http.Request) {
 		}
 		updates = append(updates, fmt.Sprintf("egg_price_reference_zone = $%d", argIndex))
 		args = append(args, zone)
+		argIndex++
+	}
+	if req.FeedPriceDisplayUnit != nil {
+		unit := strings.ToUpper(strings.TrimSpace(*req.FeedPriceDisplayUnit))
+		if unit != "PER_BAG" && unit != "PER_KG" {
+			respondWithError(w, http.StatusBadRequest, "feed_price_display_unit must be PER_BAG or PER_KG")
+			return
+		}
+		updates = append(updates, fmt.Sprintf("feed_price_display_unit = $%d", argIndex))
+		args = append(args, unit)
 		argIndex++
 	}
 	if req.FinancialYearStartMonth != nil {
