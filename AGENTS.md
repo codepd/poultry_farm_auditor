@@ -7,4 +7,5 @@ Whenever a bug fix or behavior change is implemented in backend (`go_api/`) or f
 - **React Frontend**: Add or update Jest / React Testing Library tests (`react_frontend/src/**/*.test.tsx`) and run `cd react_frontend && npm test -- --watchAll=false --ci`.
 
 ## 2. Git / PR Hygiene
-- Always check `gh pr view <num> --json state` before pushing follow-up commits to an existing PR branch. If the PR is already `MERGED` or `CLOSED`, create a new branch from `origin/main` and open a new PR.
+- Always update the local `main` branch from remote (`git checkout main && git pull --ff-only origin main`) before creating a new branch.
+- Always check `gh pr view <num> --json state` before pushing follow-up commits to an existing PR branch. If the PR is already `MERGED` or `CLOSED`, update local `main` from `origin/main`, create a new branch, and open a new PR.
