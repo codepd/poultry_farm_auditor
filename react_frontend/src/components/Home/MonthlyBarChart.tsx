@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { getOrCreateDeviceId } from '../../utils/deviceId';
+import api from '../../services/api';
 import {
   BarChart,
   Bar,
@@ -68,17 +68,10 @@ const MonthlyBarChart: React.FC<MonthlyBarChartProps> = ({
       setLoading(true);
       setError('');
       try {
-        const response = await fetch(
-          `${process.env.REACT_APP_API_URL || 'http://localhost:8080/api'}/analytics/last-12-months`,
-          {
-            credentials: 'include',
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem('token')}`,
-              'X-Device-Id': getOrCreateDeviceId(),
-            },
-          }
+        const response = await api.get<{ success: boolean; data: MonthlyData[] }>(
+          '/analytics/last-12-months'
         );
-        const result = await response.json();
+        const result = response.data;
         if (result.success) {
           setData(result.data);
         } else {
