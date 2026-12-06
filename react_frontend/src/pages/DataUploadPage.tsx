@@ -229,6 +229,26 @@ const DataUploadPage: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleViewUploadFile = async (uploadId?: number, downloadUrl?: string) => {
+    setError('');
+    if (uploadId && adminAPI?.openUploadFile) {
+      try {
+        await adminAPI.openUploadFile(uploadId);
+        return;
+      } catch (err: any) {
+        if (downloadUrl) {
+          window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        setError(err?.response?.data?.error || err?.message || 'Failed to open uploaded file');
+        return;
+      }
+    }
+    if (downloadUrl) {
+      window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const handleReset = () => {
     setSelectedFile(null);
     setParsedData(null);
@@ -394,17 +414,7 @@ const DataUploadPage: React.FC = () => {
               <button
                 type="button"
                 className="view-btn"
-                onClick={() => {
-                  if (archivedFeedCard.upload_id && adminAPI?.openUploadFile) {
-                    adminAPI.openUploadFile(archivedFeedCard.upload_id).catch(() => {
-                      if (archivedFeedCard.download_url) {
-                        window.open(archivedFeedCard.download_url, '_blank', 'noopener,noreferrer');
-                      }
-                    });
-                  } else if (archivedFeedCard.download_url) {
-                    window.open(archivedFeedCard.download_url, '_blank', 'noopener,noreferrer');
-                  }
-                }}
+                onClick={() => handleViewUploadFile(archivedFeedCard.upload_id, archivedFeedCard.download_url)}
               >
                 View Uploaded File
               </button>
@@ -941,17 +951,7 @@ const DataUploadPage: React.FC = () => {
                         <button
                           type="button"
                           className="vault-action-btn download"
-                          onClick={() => {
-                            if (rec.id && adminAPI?.openUploadFile) {
-                              adminAPI.openUploadFile(rec.id).catch(() => {
-                                if (rec.download_url) {
-                                  window.open(rec.download_url, '_blank', 'noopener,noreferrer');
-                                }
-                              });
-                            } else if (rec.download_url) {
-                              window.open(rec.download_url, '_blank', 'noopener,noreferrer');
-                            }
-                          }}
+                          onClick={() => handleViewUploadFile(rec.id, rec.download_url)}
                         >
                           {t('upload.viewFileBtn')}
                         </button>

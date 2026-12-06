@@ -1,6 +1,14 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import MonthlyBarChart from './MonthlyBarChart';
+import api from '../../services/api';
+
+jest.mock('../../services/api', () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn(),
+  },
+}));
 
 jest.mock('recharts', () => {
   const React = require('react');
@@ -49,8 +57,8 @@ describe('MonthlyBarChart current month live toggle', () => {
     const prevYear = prevDate.getFullYear();
     const prevMonth = prevDate.getMonth() + 1;
 
-    global.fetch = jest.fn().mockResolvedValue({
-      json: async () => ({
+    (api.get as jest.Mock).mockResolvedValue({
+      data: {
         success: true,
         data: [
           {
@@ -84,14 +92,15 @@ describe('MonthlyBarChart current month live toggle', () => {
             net_profit: 15000,
           },
         ],
-      }),
-    }) as any;
+      },
+    });
 
     render(<MonthlyBarChart onMonthClick={jest.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('monthly-bar-chart')).toBeInTheDocument();
     });
+    expect(api.get).toHaveBeenCalledWith('/analytics/last-12-months');
 
     const initialMonths = JSON.parse(screen.getByTestId('monthly-bar-chart').getAttribute('data-months') || '[]');
     expect(initialMonths).toContain(`${prevYear}-${prevMonth}`);
@@ -106,8 +115,8 @@ describe('MonthlyBarChart current month live toggle', () => {
   });
 
   test('hides Sales and Profit summaries when canViewSensitiveData is false (Manager view)', async () => {
-    global.fetch = jest.fn().mockResolvedValue({
-      json: async () => ({
+    (api.get as jest.Mock).mockResolvedValue({
+      data: {
         success: true,
         data: [
           {
@@ -126,8 +135,8 @@ describe('MonthlyBarChart current month live toggle', () => {
             net_profit: -58000,
           },
         ],
-      }),
-    }) as any;
+      },
+    });
 
     render(<MonthlyBarChart onMonthClick={jest.fn()} canViewSensitiveData={false} />);
 
