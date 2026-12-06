@@ -71,6 +71,7 @@ func runMigrations() {
 		"ALTER TABLE tenants ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
 		"ALTER TABLE tenants ADD COLUMN IF NOT EXISTS refresh_ttl_without_remember_hours INTEGER DEFAULT 12",
 		"ALTER TABLE tenants ADD COLUMN IF NOT EXISTS refresh_ttl_with_remember_days INTEGER DEFAULT 30",
+		"ALTER TABLE tenants ADD COLUMN IF NOT EXISTS feed_price_display_unit VARCHAR(20) DEFAULT 'PER_BAG'",
 		`CREATE TABLE IF NOT EXISTS auth_sessions (
 			id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
 			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

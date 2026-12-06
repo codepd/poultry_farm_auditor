@@ -1,6 +1,9 @@
 package handlers
 
-import "testing"
+import (
+	"poultry-farm-api/middleware"
+	"testing"
+)
 
 func TestMergeEggPricesPrefersTransactionsAndPreservesStoredMonths(t *testing.T) {
 	txPrices := []PriceHistory{
@@ -41,5 +44,16 @@ func TestMergeEggPricesPrefersTransactionsAndPreservesStoredMonths(t *testing.T)
 	}
 	if !foundSep2025 {
 		t.Fatalf("expected stored 2025-09 LARGE EGG fallback row to be preserved")
+	}
+}
+
+func TestCanEditPriceHistory(t *testing.T) {
+	for _, role := range []string{"OWNER", "CO_OWNER", "ADMIN", "MANAGER"} {
+		if !canEditPriceHistory(&middleware.Claims{UserID: 1, TenantID: "t1", Role: role}) {
+			t.Errorf("expected role %s to have price history write access", role)
+		}
+	}
+	if canEditPriceHistory(nil) {
+		t.Errorf("expected nil user to be denied")
 	}
 }

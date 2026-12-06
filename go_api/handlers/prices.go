@@ -327,6 +327,19 @@ func fetchStoredPrices(tenantID uuid.UUID, priceType, itemName, startDate, endDa
 	return prices, nil
 }
 
+// canEditPriceHistory grants write access to OWNER, CO_OWNER, ADMIN, MANAGER, or users with CanEditTransactions.
+func canEditPriceHistory(user *middleware.Claims) bool {
+	if user == nil {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(user.Role)) {
+	case "OWNER", "CO_OWNER", "ADMIN", "MANAGER":
+		return true
+	}
+	perms, err := middleware.GetUserPermissions(user.UserID, user.TenantID)
+	return err == nil && perms != nil && perms.CanEditTransactions
+}
+
 // CreatePriceHistory creates a new price history entry
 func CreatePriceHistory(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r)
@@ -342,8 +355,7 @@ func CreatePriceHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check permissions
-	perms, err := middleware.GetUserPermissions(user.UserID, user.TenantID)
-	if err != nil || !perms.CanEditTransactions {
+	if !canEditPriceHistory(user) {
 		respondWithError(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
@@ -412,8 +424,7 @@ func UpdatePriceHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check permissions
-	perms, err := middleware.GetUserPermissions(user.UserID, user.TenantID)
-	if err != nil || !perms.CanEditTransactions {
+	if !canEditPriceHistory(user) {
 		respondWithError(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
@@ -512,8 +523,7 @@ func DeletePriceHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check permissions
-	perms, err := middleware.GetUserPermissions(user.UserID, user.TenantID)
-	if err != nil || !perms.CanEditTransactions {
+	if !canEditPriceHistory(user) {
 		respondWithError(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
@@ -689,6 +699,7 @@ type FeedPriceValidationRow struct {
 	Quantity        float64 `json:"quantity"`
 	Amount          float64 `json:"amount"`
 	LedgerRatePerKg float64 `json:"ledger_rate_per_kg"`
+	SheetPriceID    int     `json:"sheet_price_id,omitempty"`
 	SheetDate       string  `json:"sheet_date,omitempty"`
 	SheetBagRate    float64 `json:"sheet_bag_rate,omitempty"`
 	SheetRatePerKg  float64 `json:"sheet_rate_per_kg,omitempty"`
@@ -711,14 +722,15 @@ type FeedPriceValidationResult struct {
 
 func normalizeFeedItemName(raw string) string {
 	upper := strings.ToUpper(strings.TrimSpace(raw))
+	compact := strings.ReplaceAll(strings.ReplaceAll(upper, " ", ""), "-", "")
 	switch {
-	case upper == "PLM" || strings.Contains(upper, "PRE-LAYER") || strings.Contains(upper, "PRE LAYER"):
+	case strings.Contains(upper, "PRE-LAYER") || strings.Contains(upper, "PRE LAYER") || strings.Contains(compact, "PLM"):
 		return "PRE-LAYER MASH"
-	case upper == "LM" || strings.Contains(upper, "LAYER"):
+	case strings.Contains(upper, "LAYER") || compact == "LM" || strings.HasSuffix(compact, "LM"):
 		return "LAYER MASH"
-	case upper == "GM" || strings.Contains(upper, "GROWER"):
+	case strings.Contains(upper, "GROWER") || compact == "GM" || strings.HasSuffix(compact, "GM"):
 		return "GROWER MASH"
-	case upper == "CM" || strings.Contains(upper, "CHICK"):
+	case strings.Contains(upper, "CHICK") || compact == "CM" || strings.HasSuffix(compact, "CM"):
 		return "CHICK MASH"
 	default:
 		return upper
@@ -815,10 +827,11 @@ func ValidateFeedPricesForTenant(tenantID uuid.UUID, year, month int) (*FeedPric
 			Status:          "NO_SHEET_RATE",
 		}
 
+		var sheetPriceID int
 		var sheetDate string
 		var sheetBagRate float64
 		err := database.DB.QueryRow(`
-			SELECT price_date, price
+			SELECT id, price_date, price
 			FROM price_history
 			WHERE tenant_id = $1
 			  AND price_type = 'FEED'
@@ -826,12 +839,13 @@ func ValidateFeedPricesForTenant(tenantID uuid.UUID, year, month int) (*FeedPric
 			  AND price_date <= $3
 			ORDER BY price_date DESC
 			LIMIT 1
-		`, tenantID, normItem, dateOnly).Scan(&sheetDate, &sheetBagRate)
+		`, tenantID, normItem, dateOnly).Scan(&sheetPriceID, &sheetDate, &sheetBagRate)
 		if err == nil && sheetBagRate > 0 {
 			if len(sheetDate) > 10 {
 				sheetDate = sheetDate[:10]
 			}
 			sheetPerKg, diffPerKg, diffPct, status := EvaluateFeedPriceAlignment(ledgerPerKg, sheetBagRate)
+			valRow.SheetPriceID = sheetPriceID
 			valRow.SheetDate = sheetDate
 			valRow.SheetBagRate = sheetBagRate
 			valRow.SheetRatePerKg = sheetPerKg
