@@ -856,9 +856,38 @@ export const adminAPI = {
     return response.data.data;
   },
   openUploadFile: async (id: number) => {
-    const response = await api.get(`/admin/uploads/${id}/file`, { responseType: 'blob' });
-    const blobUrl = URL.createObjectURL(response.data);
-    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    // Open the tab synchronously during the user click gesture to avoid browser popup blockers across await.
+    const popup = window.open('', '_blank');
+    if (popup) {
+      popup.opener = null;
+    }
+
+    try {
+      const response = await api.get(`/admin/uploads/${id}/file`, { responseType: 'blob' });
+      const contentType =
+        response.headers?.['content-type'] || response.data?.type || 'application/octet-stream';
+      const blob =
+        response.data instanceof Blob ? response.data : new Blob([response.data], { type: contentType });
+      const blobUrl = URL.createObjectURL(blob);
+
+      if (popup && !popup.closed) {
+        popup.location.href = blobUrl;
+      } else {
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (err) {
+      if (popup && !popup.closed) {
+        popup.close();
+      }
+      throw err;
+    }
   },
   reconcileUpload: async (id: number): Promise<ReconciliationReport> => {
     const response = await api.get<{ success: boolean; data: ReconciliationReport }>(

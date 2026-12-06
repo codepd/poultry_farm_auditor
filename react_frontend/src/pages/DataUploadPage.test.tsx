@@ -211,4 +211,16 @@ describe('DataUploadPage Import Mode selection', () => {
       expect(adminAPI.openUploadFile).toHaveBeenCalledWith(42);
     });
   });
+
+  test('shows error banner when openUploadFile fails and no fallback download_url exists', async () => {
+    (adminAPI.openUploadFile as jest.Mock).mockRejectedValue({
+      response: { data: { error: 'Unable to retrieve document from S3' } },
+    });
+    render(<DataUploadPage />);
+
+    const viewBtn = await screen.findByText(/upload\.viewFileBtn/i);
+    fireEvent.click(viewBtn);
+
+    expect(await screen.findByText('Unable to retrieve document from S3')).toBeInTheDocument();
+  });
 });
