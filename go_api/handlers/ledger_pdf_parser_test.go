@@ -191,3 +191,62 @@ func TestRealOct2026PDFExtraction(t *testing.T) {
 	t.Logf("Parsed OK: holder=%q open=%.2f close=%.2f discounts=%.2f payments=%.2f tds=%.2f items=%d",
 		ps.AccountHolder, *ps.OpeningBalance, *ps.ClosingBalance, discountTotal, paymentTotal, ps.TDSEntries[0].Amount, len(ps.RawItems))
 }
+
+func TestParseNovember2026SakthiLedgerDebitClosingAndIOBPayment(t *testing.T) {
+	lines := []string{
+		"SAKTHI POULTRY FEEDS - FY 2026-27",
+		"Pradeep PF",
+		"Ledger Account",
+		"1-Nov-26 to 30-Nov-26",
+		"1-Nov-26 By Opening Balance 7,77,638.360",
+		"By Rate Difference Credit Note 183 332.000",
+		"By Purchase Eggs EGG PURCHASE 1921 91,050.000",
+		"Large Egg 15,000 NOS 6.070/NOS 91,050.000",
+		"To Poultry Feed Sales FEED SALES 1229 2,58,427.230",
+		"Sylo -L M 6,310.000 KGS 36.933/KGS 2,33,047.230",
+		"Feed",
+		"Supplements",
+		"25,380.000",
+		"19-Nov-26 To IOB -",
+		"350102000000476",
+		"Payment 2774 5,00,000.000",
+		"On Account 5,00,000.000 Dr",
+		"30-Nov-26 By Purchase Eggs EGG PURCHASE 2127 91,232.100",
+		"Large Egg 15,030 NOS 6.070/NOS 91,232.100",
+		"By Poultry Feed Sales Credit Note 177 47,930.000",
+		"By Closing Balance 1,27,389.110",
+	}
+
+	ps := parseStatementLines(lines)
+
+	if ps.OpeningBalance == nil || math.Abs(*ps.OpeningBalance-777638.36) > 0.01 {
+		t.Fatalf("expected OpeningBalance 777638.36, got %v", ps.OpeningBalance)
+	}
+	if ps.ClosingBalance == nil || math.Abs(*ps.ClosingBalance-(-127389.11)) > 0.01 {
+		t.Fatalf("expected negative ClosingBalance -127389.11 for By Closing Balance, got %v", ps.ClosingBalance)
+	}
+	if len(ps.Payments) != 1 || math.Abs(ps.Payments[0].Amount-500000.0) > 0.01 {
+		t.Fatalf("expected 1 IOB payment of 500000.00, got %+v", ps.Payments)
+	}
+	if len(ps.Discounts) != 2 || math.Abs(ps.Discounts[0].Amount+ps.Discounts[1].Amount-48262.0) > 0.01 {
+		t.Fatalf("expected 2 credit-note discounts totaling 48262.00, got %+v", ps.Discounts)
+	}
+
+	var eggTotal, feedTotal, medTotal float64
+	for _, it := range ps.RawItems {
+		switch it.Category {
+		case "egg":
+			eggTotal += it.Amount
+		case "feed":
+			feedTotal += it.Amount
+		case "medicine":
+			medTotal += it.Amount
+		}
+	}
+	if math.Abs(medTotal-25380.0) > 0.01 {
+		t.Fatalf("expected 3-line Feed Supplements total 25380.00, got %.2f", medTotal)
+	}
+	if math.Abs(eggTotal-182282.10) > 0.01 || math.Abs(feedTotal-233047.23) > 0.01 {
+		t.Fatalf("unexpected egg=%.2f feed=%.2f", eggTotal, feedTotal)
+	}
+}

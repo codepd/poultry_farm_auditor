@@ -487,9 +487,9 @@ def parse_pdf_statement(pdf_path, auto_correct=False, add_parsing_notes=True):
                     'raw': line
                 })
             if txn_type == 'opening_balance' and header_amt is not None:
-                opening_balance = header_amt
+                opening_balance = -abs(header_amt) if ('TO OPENING BALANCE' in header_text or header_text.startswith('TO ')) else abs(header_amt)
             if txn_type == 'closing_balance' and header_amt is not None:
-                closing_balance = header_amt
+                closing_balance = -abs(header_amt) if ('BY CLOSING BALANCE' in header_text or header_text.startswith('BY ')) else abs(header_amt)
             # A journal voucher that is not already a TDS line (those are captured
             # below). Example: "To (as per details) Journal 106 2,735.000".
             if (
@@ -551,6 +551,29 @@ def parse_pdf_statement(pdf_path, auto_correct=False, add_parsing_notes=True):
                                 'parsing_notes': 'split_feed_supplement' if add_parsing_notes else None
                             })
                         j += 1
+                        continue
+                # 3-line split: "Feed" / "Supplements" / "25,380.000"
+                if nxt.strip().upper() == "FEED" and j + 2 < len(all_lines):
+                    nxt2 = all_lines[j + 1].strip()
+                    nxt3 = all_lines[j + 2].strip()
+                    if "SUPPLEMENT" in nxt2.upper() and re.match(r'^[\d,]+(?:\.\d+)?$', nxt3):
+                        supp_amt = clean_number(nxt3)
+                        if supp_amt is not None:
+                            items.append({
+                                'date': parsed_date,
+                                'txn_type': txn_type,
+                                'category': 'medicine',
+                                'header_amount': header_amt,
+                                'item_name': 'FEED SUPPLEMENTS',
+                                'qty': None,
+                                'unit': None,
+                                'rate': None,
+                                'amount': supp_amt,
+                                'bill_no': last_bill_no,
+                                'raw_line': f"{nxt} {nxt2} {nxt3}",
+                                'parsing_notes': 'split_feed_supplement_3line' if add_parsing_notes else None
+                            })
+                        j += 3
                         continue
                 # Require a rate marker. Narration such as "x 50 KGS = 1000 X11" contains KGS
                 # but is not an item line.
@@ -772,13 +795,14 @@ def parse_pdf_statement(pdf_path, auto_correct=False, add_parsing_notes=True):
                     'bill_no': None,
                     'raw': l
                 })
-        # Also search for closing balance in lines (e.g., "To Closing Balance 4,05,455.15")
+        # Also search for closing balance in lines (e.g., "To Closing Balance 4,05,455.15" or "By Closing Balance 1,27,389.11")
         if closing_balance is None and ('CLOSING BALANCE' in l.upper() or 'TO CLOSING BALANCE' in l.upper()):
             tokens = l.split()
             tidx, tkn = find_last_amount_token(tokens)
             amt = clean_number(tkn) if tkn else None
             if amt is not None:
-                closing_balance = amt
+                up_l = l.upper().strip()
+                closing_balance = -abs(amt) if ('BY CLOSING BALANCE' in up_l or up_l.startswith('BY ')) else abs(amt)
 
     tds_df = pd.DataFrame(tds_entries)
     discounts_df = pd.DataFrame(discounts)
