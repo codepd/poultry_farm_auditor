@@ -179,6 +179,11 @@ func ParseAndCommitLedgerPDFWithMode(filePath string, tenantID uuid.UUID, commit
 		"account_holder":  parsed.AccountHolder,
 		"ledger_period":   parsed.LedgerPeriod,
 	}
+	if parsed.OpeningBalance != nil && parsed.ClosingBalance != nil {
+		expectedNetProfit := round2(*parsed.ClosingBalance - *parsed.OpeningBalance + totalPayments)
+		summary["validation_expected_net_profit"] = expectedNetProfit
+		summary["validation_difference"] = round2(math.Abs(netProfit - expectedNetProfit))
+	}
 
 	pdfName := filepath.Base(filePath)
 	result := map[string]interface{}{
@@ -325,11 +330,11 @@ func parseStatementLines(allLines []string) *parsedStatement {
 			ps.Discounts = append(ps.Discounts, parsedLedgerAmountEntry{Date: parsedDate, Amount: *headerAmt, Raw: line})
 		}
 		if txnType == "opening_balance" && headerAmt != nil {
-			val := *headerAmt
+			val := signedLedgerBalance(headerText, *headerAmt, false)
 			ps.OpeningBalance = &val
 		}
 		if txnType == "closing_balance" && headerAmt != nil {
-			val := *headerAmt
+			val := signedLedgerBalance(headerText, *headerAmt, true)
 			ps.ClosingBalance = &val
 		}
 
@@ -360,11 +365,11 @@ func parseStatementLines(allLines []string) *parsedStatement {
 				handledDateless := false
 				switch {
 				case strings.Contains(nxtUpper, "CLOSING BALANCE") && subAmt != nil:
-					val := *subAmt
+					val := signedLedgerBalance(nxtUpper, *subAmt, true)
 					ps.ClosingBalance = &val
 					handledDateless = true
 				case strings.Contains(nxtUpper, "OPENING BALANCE") && subAmt != nil:
-					val := *subAmt
+					val := signedLedgerBalance(nxtUpper, *subAmt, false)
 					ps.OpeningBalance = &val
 					handledDateless = true
 				case (strings.Contains(nxtUpper, "CREDIT NOTE") || strings.Contains(nxtUpper, "DISCOUNT")) && subAmt != nil:
@@ -400,7 +405,23 @@ func parseStatementLines(allLines []string) *parsedStatement {
 					j = nextJ
 					continue
 				}
-			} else if nxtUpper == "PAYMENT" {
+			} else if nxtUpper == "PAYMENT" || strings.HasPrefix(nxtUpper, "PAYMENT ") {
+				if amt := extractHeaderAmount(nxtUpper); amt != nil {
+					payAmt := *amt
+					if j+1 < len(allLines) {
+						nextUpper := strings.ToUpper(strings.TrimSpace(allLines[j+1]))
+						if strings.Contains(nextUpper, "ON ACCOUNT") && strings.Contains(nextUpper, "DR") {
+							if onAmt := extractHeaderAmount(nextUpper); onAmt != nil {
+								payAmt = *onAmt
+							}
+						}
+					}
+					ps.Payments = append(ps.Payments, parsedLedgerAmountEntry{
+						Date: parsedDate, Amount: payAmt, Raw: nxt,
+					})
+					j++
+					continue
+				}
 				if amt, entryDate, rawLine, nextJ := findLookaheadAmountAndDate(allLines, j, parsedDate, "TO "); amt != nil {
 					ps.Payments = append(ps.Payments, parsedLedgerAmountEntry{
 						Date: entryDate, Amount: *amt, Raw: nxt + " | " + rawLine,
@@ -428,10 +449,10 @@ func parseStatementLines(allLines []string) *parsedStatement {
 				}
 			} else if strings.HasPrefix(nxtUpper, "CLOSING BALANCE") {
 				if amt := extractHeaderAmount(nxtUpper); amt != nil {
-					val := *amt
+					val := signedLedgerBalance(nxtUpper, *amt, true)
 					ps.ClosingBalance = &val
 				} else if amt, _, _, nextJ := findLookaheadAmountAndDate(allLines, j, parsedDate, ""); amt != nil {
-					val := *amt
+					val := signedLedgerBalance(nxtUpper, *amt, true)
 					ps.ClosingBalance = &val
 					j = nextJ
 					continue
@@ -545,6 +566,22 @@ func extractProviderMetadata(lines []string, ps *parsedStatement) {
 		}
 		prevNonEmpty = s
 	}
+}
+
+// signedLedgerBalance applies Tally T-account sign convention where Credit = positive
+// (supplier owes farm) and Debit = negative (farm owes supplier).
+func signedLedgerBalance(lineUpper string, amount float64, isClosing bool) float64 {
+	trimmed := strings.TrimSpace(lineUpper)
+	if isClosing {
+		if strings.HasPrefix(trimmed, "BY ") || strings.Contains(trimmed, "BY CLOSING BALANCE") {
+			return -math.Abs(amount)
+		}
+		return math.Abs(amount)
+	}
+	if strings.HasPrefix(trimmed, "TO ") || strings.Contains(trimmed, "TO OPENING BALANCE") {
+		return -math.Abs(amount)
+	}
+	return math.Abs(amount)
 }
 
 func findLookaheadAmountAndDate(allLines []string, startIdx int, defaultDate time.Time, prefixHint string) (*float64, time.Time, string, int) {
