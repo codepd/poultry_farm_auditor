@@ -74,6 +74,24 @@ module "cloudwatch_logs" {
   tags               = var.tags
 }
 
+module "pod_identity" {
+  source       = "../../../modules/aws/pod_identity"
+  cluster_name = module.eks.cluster_name
+  pod_identities = {
+    dev-go-api = {
+      namespace       = "poultry-dev"
+      service_account = "go-api"
+      bucket_arn      = module.s3_documents.bucket_arn
+    }
+    staging-go-api = {
+      namespace       = "poultry-staging"
+      service_account = "go-api"
+      bucket_arn      = "arn:aws:s3:::kolipannai-staging-documents"
+    }
+  }
+  tags = var.tags
+}
+
 module "bastion" {
   source           = "../../../modules/aws/bastion"
   name             = var.name
