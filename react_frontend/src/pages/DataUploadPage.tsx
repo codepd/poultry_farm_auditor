@@ -168,12 +168,21 @@ const DataUploadPage: React.FC = () => {
   };
 
   const handleCommitFeedCard = async () => {
-    if (!selectedFile) return;
+    if (!archivedFeedCard?.upload_id && !selectedFile) return;
     setCommitting(true);
     setError('');
     try {
-      const committedResp = await adminAPI.uploadLedger(selectedFile, true);
-      setArchivedFeedCard(committedResp);
+      let committedResp: any;
+      if (archivedFeedCard?.upload_id) {
+        committedResp = await adminAPI.commitUpload(archivedFeedCard.upload_id);
+      } else if (selectedFile) {
+        committedResp = await adminAPI.uploadLedger(selectedFile, true);
+      }
+      setArchivedFeedCard({
+        ...archivedFeedCard,
+        ...committedResp,
+        upload_status: committedResp?.upload_status || 'COMMITTED',
+      });
       fetchUploadHistory();
     } catch (err: any) {
       setError(err.response?.data?.error || err.message || 'Failed to save feed prices');
@@ -216,6 +225,23 @@ const DataUploadPage: React.FC = () => {
     if (!rec.parse_result) return;
     setError('');
     setCommittedSuccess(false);
+    if (rec.file_type === 'FEED_PRICE_IMAGE') {
+      setParsedData(null);
+      setCurrentUploadId(rec.id);
+      setArchivedFeedCard({
+        ...rec.parse_result,
+        upload_id: rec.id,
+        file_name: rec.file_name,
+        file_type: rec.file_type,
+        upload_status: rec.upload_status,
+        s3_bucket: rec.s3_bucket,
+        s3_key: rec.s3_key,
+        sha256_hash: rec.sha256_hash,
+        download_url: rec.download_url,
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setArchivedFeedCard(null);
     setCurrentUploadId(rec.id);
     setParsedData({
@@ -310,121 +336,248 @@ const DataUploadPage: React.FC = () => {
 
       {error && <div className="upload-error">{error}</div>}
 
-      {archivedFeedCard && (
-        <div className="commit-success-card">
-          <div className="success-icon">{archivedFeedCard.upload_status === 'COMMITTED' ? '✅' : '🏷️'}</div>
-          <h3>
-            {archivedFeedCard.upload_status === 'COMMITTED'
-              ? 'Feed Prices Saved & Validated!'
-              : archivedFeedCard.feed_prices
-                ? 'Feed Price Card Extracted — Ready to Save'
-                : 'Feed Price Sheet Saved!'}
-          </h3>
-          <p>
-            <strong>{archivedFeedCard.file_name}</strong> has been safely backed up to your saved documents.
-            {archivedFeedCard.price_date && (
-              <> Effective date: <strong>{archivedFeedCard.price_date}</strong>.</>
+      {archivedFeedCard && (() => {
+        const isMonthlyGrid = archivedFeedCard.sheet_type === 'MONTHLY_DAILY_GRID';
+        const entries: Array<{ price_date: string; item_name: string; bag_rate: number }> = Array.isArray(archivedFeedCard.entries)
+          ? archivedFeedCard.entries
+          : [];
+        const dailyRowsByDate: Record<string, Record<string, number>> = {};
+        if (isMonthlyGrid && entries.length > 0) {
+          entries.forEach((e) => {
+            if (!dailyRowsByDate[e.price_date]) dailyRowsByDate[e.price_date] = {};
+            dailyRowsByDate[e.price_date][e.item_name] = e.bag_rate;
+          });
+        }
+        const sortedDailyDates = Object.keys(dailyRowsByDate).sort();
+        const checksums: Array<any> = Array.isArray(archivedFeedCard.checksums) ? archivedFeedCard.checksums : [];
+        const warnings: string[] = Array.isArray(archivedFeedCard.warnings) ? archivedFeedCard.warnings : [];
+
+        return (
+          <div className="commit-success-card">
+            <div className="success-icon">{archivedFeedCard.upload_status === 'COMMITTED' ? '✅' : '🏷️'}</div>
+            <h3>
+              {archivedFeedCard.upload_status === 'COMMITTED'
+                ? 'Feed Prices Saved & Validated!'
+                : archivedFeedCard.feed_prices || entries.length > 0
+                  ? 'Feed Price Card Extracted — Ready to Save'
+                  : 'Feed Price Sheet Saved!'}
+            </h3>
+            <p>
+              <strong>{archivedFeedCard.file_name}</strong> has been safely backed up to your saved documents.
+              {archivedFeedCard.provider && (
+                <> Provider: <strong>{archivedFeedCard.provider}</strong>.</>
+              )}
+              {isMonthlyGrid && archivedFeedCard.start_date && archivedFeedCard.end_date ? (
+                <> Range: <strong>{archivedFeedCard.start_date}</strong> to <strong>{archivedFeedCard.end_date}</strong>.</>
+              ) : archivedFeedCard.price_date ? (
+                <> Effective date: <strong>{archivedFeedCard.price_date}</strong>.</>
+              ) : null}
+              {archivedFeedCard.upload_status === 'COMMITTED' && typeof archivedFeedCard.inserted === 'number' && archivedFeedCard.inserted > 0 && (
+                <> Saved <strong>{archivedFeedCard.inserted}</strong> price history rows.</>
+              )}
+            </p>
+
+            {(archivedFeedCard.sheet_type || entries.length > 0) && (
+              <div style={{ margin: '0.5rem 0 1rem' }}>
+                <span className="upload-status-pill status-committed">
+                  {isMonthlyGrid
+                    ? `Monthly Daily Grid (${archivedFeedCard.days_count || sortedDailyDates.length} days • ${entries.length} rates)`
+                    : `Weekly Rate Card (${archivedFeedCard.price_date || '-'})`}
+                </span>
+              </div>
             )}
-          </p>
 
-          {archivedFeedCard.feed_prices && (
-            <div style={{ margin: '1rem 0', textAlign: 'left' }}>
-              <table className="history-table" style={{ width: '100%', marginBottom: '1rem' }}>
-                <thead>
-                  <tr>
-                    <th>Feed Type</th>
-                    <th>Sheet Rate (per 75kg bag)</th>
-                    <th>Equivalent (₹/kg)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(archivedFeedCard.feed_prices).map(([item, bagRate]: [string, any]) => (
-                    <tr key={item}>
-                      <td><strong>{item}</strong></td>
-                      <td>₹{Number(bagRate).toFixed(2)}</td>
-                      <td>₹{(Number(bagRate) / 75).toFixed(2)}/kg</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {isMonthlyGrid && (
+              <div style={{ margin: '0.75rem 0', textAlign: 'left' }}>
+                <div
+                  style={{
+                    padding: '0.6rem 0.85rem',
+                    borderRadius: '8px',
+                    marginBottom: '0.75rem',
+                    background: archivedFeedCard.checksum_ok ? '#ecfdf5' : '#fef3c7',
+                    color: archivedFeedCard.checksum_ok ? '#065f46' : '#92400e',
+                    border: `1px solid ${archivedFeedCard.checksum_ok ? '#a7f3d0' : '#fcd34d'}`,
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  {archivedFeedCard.checksum_ok
+                    ? '✅ All column checksums verified'
+                    : '⚠️ Checksum mismatch — review rates before saving'}
+                  {warnings.length > 0 && (
+                    <ul style={{ margin: '0.35rem 0 0 1.25rem', padding: 0 }}>
+                      {warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
 
-          {archivedFeedCard.validation && (
-            <div style={{ margin: '1rem 0', textAlign: 'left' }}>
-              <h4 style={{ marginBottom: '0.5rem' }}>
-                Monthly Ledger Alignment ({archivedFeedCard.validation.summary?.aligned || 0} aligned,{' '}
-                {archivedFeedCard.validation.summary?.mismatch || 0} mismatch,{' '}
-                {archivedFeedCard.validation.summary?.no_sheet_rate || 0} missing sheet rate)
-              </h4>
-              {archivedFeedCard.validation.rows?.length > 0 ? (
+                {checksums.length > 0 && (
+                  <table className="history-table" style={{ width: '100%', marginBottom: '1rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Feed</th>
+                        <th>Sum</th>
+                        <th>Per Bag</th>
+                        <th>Per Kg</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {checksums.map((cs) => (
+                        <tr key={cs.item_name}>
+                          <td><strong>{cs.item_name}</strong></td>
+                          <td>
+                            {Number(cs.computed_sum).toFixed(0)}
+                            {cs.sheet_sum ? ` / ${Number(cs.sheet_sum).toFixed(0)}` : ''}
+                          </td>
+                          <td>
+                            ₹{Number(cs.computed_per_bag).toFixed(2)}
+                            {cs.sheet_per_bag ? ` / ₹${Number(cs.sheet_per_bag).toFixed(2)}` : ''}
+                          </td>
+                          <td>
+                            ₹{Number(cs.computed_per_kg).toFixed(2)}
+                            {cs.sheet_per_kg ? ` / ₹${Number(cs.sheet_per_kg).toFixed(2)}` : ''}
+                          </td>
+                          <td>
+                            <span className={`upload-status-pill status-${cs.matched ? 'committed' : 'error'}`}>
+                              {cs.matched ? 'MATCH' : 'MISMATCH'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {sortedDailyDates.length > 0 && (
+                  <div style={{ maxHeight: '260px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', marginBottom: '1rem' }}>
+                    <table className="history-table" style={{ width: '100%', marginBottom: 0 }}>
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>LM</th>
+                          <th>PLM</th>
+                          <th>GM</th>
+                          <th>CM</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedDailyDates.map((dt) => (
+                          <tr key={dt}>
+                            <td>{dt}</td>
+                            <td>{dailyRowsByDate[dt]['LAYER MASH'] ? `₹${dailyRowsByDate[dt]['LAYER MASH'].toFixed(0)}` : '-'}</td>
+                            <td>{dailyRowsByDate[dt]['PRE-LAYER MASH'] ? `₹${dailyRowsByDate[dt]['PRE-LAYER MASH'].toFixed(0)}` : '-'}</td>
+                            <td>{dailyRowsByDate[dt]['GROWER MASH'] ? `₹${dailyRowsByDate[dt]['GROWER MASH'].toFixed(0)}` : '-'}</td>
+                            <td>{dailyRowsByDate[dt]['CHICK MASH'] ? `₹${dailyRowsByDate[dt]['CHICK MASH'].toFixed(0)}` : '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!isMonthlyGrid && archivedFeedCard.feed_prices && (
+              <div style={{ margin: '1rem 0', textAlign: 'left' }}>
                 <table className="history-table" style={{ width: '100%', marginBottom: '1rem' }}>
                   <thead>
                     <tr>
-                      <th>Date</th>
-                      <th>Feed</th>
-                      <th>Ledger ₹/kg</th>
-                      <th>Sheet ₹/kg</th>
-                      <th>Diff</th>
-                      <th>Status</th>
+                      <th>Feed Type</th>
+                      <th>Sheet Rate (per 75kg bag)</th>
+                      <th>Equivalent (₹/kg)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {archivedFeedCard.validation.rows.map((row: any) => (
-                      <tr key={row.transaction_id}>
-                        <td>{row.transaction_date}</td>
-                        <td>{row.item_name}</td>
-                        <td>₹{Number(row.ledger_rate_per_kg).toFixed(2)}</td>
-                        <td>{row.sheet_rate_per_kg ? `₹${Number(row.sheet_rate_per_kg).toFixed(2)}` : '-'}</td>
-                        <td>{row.diff_per_kg !== undefined && row.sheet_rate_per_kg ? `₹${Number(row.diff_per_kg).toFixed(2)}` : '-'}</td>
-                        <td>
-                          <span className={`upload-status-pill status-${row.status === 'ALIGNED' ? 'committed' : row.status === 'MISMATCH' ? 'error' : 'archived'}`}>
-                            {row.status}
-                          </span>
-                        </td>
+                    {Object.entries(archivedFeedCard.feed_prices).map(([item, bagRate]: [string, any]) => (
+                      <tr key={item}>
+                        <td><strong>{item}</strong></td>
+                        <td>₹{Number(bagRate).toFixed(2)}</td>
+                        <td>₹{(Number(bagRate) / 75).toFixed(2)}/kg</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              ) : (
-                <p style={{ color: '#64748b', fontSize: '0.9rem' }}>
-                  No ledger FEED purchases found in this month to compare against.
-                </p>
+              </div>
+            )}
+
+            {archivedFeedCard.validation && (
+              <div style={{ margin: '1rem 0', textAlign: 'left' }}>
+                <h4 style={{ marginBottom: '0.5rem' }}>
+                  Monthly Ledger Alignment ({archivedFeedCard.validation.summary?.aligned || 0} aligned,{' '}
+                  {archivedFeedCard.validation.summary?.mismatch || 0} mismatch,{' '}
+                  {archivedFeedCard.validation.summary?.no_sheet_rate || 0} missing sheet rate)
+                </h4>
+                {archivedFeedCard.validation.rows?.length > 0 ? (
+                  <table className="history-table" style={{ width: '100%', marginBottom: '1rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Feed</th>
+                        <th>Ledger ₹/kg</th>
+                        <th>Sheet ₹/kg</th>
+                        <th>Diff</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {archivedFeedCard.validation.rows.map((row: any) => (
+                        <tr key={row.transaction_id}>
+                          <td>{row.transaction_date}</td>
+                          <td>{row.item_name}</td>
+                          <td>₹{Number(row.ledger_rate_per_kg).toFixed(2)}</td>
+                          <td>{row.sheet_rate_per_kg ? `₹${Number(row.sheet_rate_per_kg).toFixed(2)}` : '-'}</td>
+                          <td>{row.diff_per_kg !== undefined && row.sheet_rate_per_kg ? `₹${Number(row.diff_per_kg).toFixed(2)}` : '-'}</td>
+                          <td>
+                            <span className={`upload-status-pill status-${row.status === 'ALIGNED' ? 'committed' : row.status === 'MISMATCH' ? 'error' : 'archived'}`}>
+                              {row.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p style={{ color: '#64748b', fontSize: '0.9rem' }}>
+                    No ledger FEED purchases found in this month to compare against.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {archivedFeedCard.ocr_warning && (
+              <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
+                Note: {archivedFeedCard.ocr_warning}
+              </p>
+            )}
+
+            <div className="success-actions">
+              {archivedFeedCard.upload_status === 'PREVIEWED' && (archivedFeedCard.upload_id || selectedFile) && (
+                <button
+                  className="view-btn"
+                  onClick={handleCommitFeedCard}
+                  disabled={committing}
+                >
+                  {committing ? 'Saving...' : 'Confirm & Save to Price History'}
+                </button>
               )}
+              {(archivedFeedCard.upload_id || archivedFeedCard.download_url) && (
+                <button
+                  type="button"
+                  className="view-btn"
+                  onClick={() => handleViewUploadFile(archivedFeedCard.upload_id, archivedFeedCard.download_url)}
+                >
+                  View Uploaded File
+                </button>
+              )}
+              <button className="another-btn" onClick={handleReset}>
+                Upload Another Document
+              </button>
             </div>
-          )}
-
-          {archivedFeedCard.ocr_warning && (
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-              Note: {archivedFeedCard.ocr_warning}
-            </p>
-          )}
-
-          <div className="success-actions">
-            {archivedFeedCard.upload_status === 'PREVIEWED' && selectedFile && (
-              <button
-                className="view-btn"
-                onClick={handleCommitFeedCard}
-                disabled={committing}
-              >
-                {committing ? 'Saving...' : 'Confirm & Save to Price History'}
-              </button>
-            )}
-            {(archivedFeedCard.upload_id || archivedFeedCard.download_url) && (
-              <button
-                type="button"
-                className="view-btn"
-                onClick={() => handleViewUploadFile(archivedFeedCard.upload_id, archivedFeedCard.download_url)}
-              >
-                View Uploaded File
-              </button>
-            )}
-            <button className="another-btn" onClick={handleReset}>
-              Upload Another Document
-            </button>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {committedSuccess && (
         <div className="commit-success-card">

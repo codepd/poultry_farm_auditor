@@ -288,10 +288,10 @@ func UploadLedgerHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[ERROR] Failed to record document_upload in DB: %v", err)
 	}
 
-	// If this is a feed price sheet image, auto-parse weekly rate cards via OCR and validate against monthly ledger
+	// If this is a feed price sheet image, auto-parse monthly daily grids and weekly rate cards via AWS Textract
 	if fileType == "FEED_PRICE_IMAGE" {
 		downloadURL, _ := utils.S3PresignGetURL(cfg.S3DocumentsBucket, cfg.AWSRegion, cfg.AWSProfile, s3Key, 1*time.Hour)
-		feedResp, ocrErr := runFeedPriceImageParser(stagedPath, tenantID, commit, inferredYear, inferredMonth)
+		feedResp, ocrErr := runTextractFeedPriceImageParser(fileBytes, header.Filename, tenantID, commit, inferredYear, inferredMonth)
 		if ocrErr == nil && feedResp != nil {
 			finalStatus := "PREVIEWED"
 			if commit {
@@ -308,13 +308,29 @@ func UploadLedgerHandler(w http.ResponseWriter, r *http.Request) {
 			feedResp["download_url"] = downloadURL
 			feedResp["s3_synced"] = s3Err == nil
 
+			var parsedYear, parsedMonth *int
+			dateRef, _ := feedResp["start_date"].(string)
+			if dateRef == "" {
+				dateRef, _ = feedResp["price_date"].(string)
+			}
+			if tParsed, tErr := time.Parse("2006-01-02", dateRef); tErr == nil {
+				y := tParsed.Year()
+				m := int(tParsed.Month())
+				parsedYear = &y
+				parsedMonth = &m
+			}
+
 			if uploadID > 0 {
 				if resultBytes, mErr := json.Marshal(feedResp); mErr == nil {
 					_, _ = database.DB.Exec(`
 						UPDATE document_uploads
-						SET upload_status = $1, parse_result = $2, updated_at = CURRENT_TIMESTAMP
-						WHERE id = $3 AND tenant_id = $4
-					`, finalStatus, string(resultBytes), uploadID, tenantID)
+						SET upload_status = $1,
+						    parse_result = $2,
+						    document_year = COALESCE($3, document_year),
+						    document_month = COALESCE($4, document_month),
+						    updated_at = CURRENT_TIMESTAMP
+						WHERE id = $5 AND tenant_id = $6
+					`, finalStatus, string(resultBytes), parsedYear, parsedMonth, uploadID, tenantID)
 				}
 			}
 			respondWithJSON(w, http.StatusOK, map[string]interface{}{
@@ -474,108 +490,57 @@ func executePythonLedgerParser(filePath string, tenantID uuid.UUID, commit bool)
 	return result, nil
 }
 
-func runFeedPriceImageParser(filePath string, tenantID uuid.UUID, commit bool, fallbackYear, fallbackMonth int) (map[string]interface{}, error) {
-	absFilePath, err := filepath.Abs(filePath)
+func runTextractFeedPriceImageParser(fileBytes []byte, fileName string, tenantID uuid.UUID, commit bool, fallbackYear, fallbackMonth int) (map[string]interface{}, error) {
+	cfg := config.Load()
+	resp, err := utils.TextractAnalyzeDocument(cfg.AWSRegion, cfg.AWSProfile, fileBytes)
 	if err != nil {
-		absFilePath = filePath
-	}
-	projectRoot, _ := filepath.Abs("..")
-	pythonBin := filepath.Join(projectRoot, "python_backend", "venv", "bin", "python")
-	if _, err := os.Stat(pythonBin); os.IsNotExist(err) {
-		pythonBin = "python3"
+		return nil, fmt.Errorf("AWS Textract failed: %w", err)
 	}
 
-	scriptPath := filepath.Join(projectRoot, "python_backend", "cli", "process_feed_price_images.py")
-	args := []string{
-		scriptPath,
-		absFilePath,
-		"--tenant-id", tenantID.String(),
-		"--json",
-	}
-	if !commit {
-		args = append(args, "--dry-run")
+	parsed, err := ParseFeedPriceSheetFromTextract(resp, fallbackYear, fallbackMonth, fileName)
+	if err != nil {
+		return nil, err
 	}
 
-	cmd := exec.Command(pythonBin, args...)
-	cmd.Dir = projectRoot
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	runErr := cmd.Run()
-	outputStr := stdout.String()
-	jsonStart := strings.Index(outputStr, "{")
-	if jsonStart == -1 {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg == "" {
-			errMsg = strings.TrimSpace(outputStr)
+	inserted := 0
+	if commit {
+		inserted, err = UpsertFeedPriceEntries(tenantID, parsed.Entries)
+		if err != nil {
+			return nil, err
 		}
-		if errMsg == "" && runErr != nil {
-			errMsg = runErr.Error()
-		}
-		return nil, fmt.Errorf("OCR unavailable or failed: %s", errMsg)
-	}
-
-	var parsed struct {
-		Success    bool               `json:"success"`
-		PriceDate  string             `json:"price_date"`
-		FeedPrices map[string]float64 `json:"feed_prices"`
-		Inserted   int                `json:"inserted"`
-		DryRun     bool               `json:"dry_run"`
-		Error      string             `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(outputStr[jsonStart:]), &parsed); err != nil {
-		return nil, fmt.Errorf("failed to decode OCR output: %v", err)
-	}
-	if !parsed.Success || len(parsed.FeedPrices) == 0 {
-		if parsed.Error != "" {
-			return nil, fmt.Errorf("%s", parsed.Error)
-		}
-		return nil, fmt.Errorf("could not extract feed prices from image")
+		InvalidateAnalyticsCache(tenantID.String())
 	}
 
 	sheetYear := fallbackYear
 	sheetMonth := fallbackMonth
-	if t, err := time.Parse("2006-01-02", parsed.PriceDate); err == nil {
-		sheetYear = t.Year()
-		sheetMonth = int(t.Month())
+	dateRef := parsed.StartDate
+	if dateRef == "" {
+		dateRef = parsed.PriceDate
+	}
+	if tParsed, tErr := time.Parse("2006-01-02", dateRef); tErr == nil {
+		sheetYear = tParsed.Year()
+		sheetMonth = int(tParsed.Month())
 	}
 
 	validation, _ := ValidateFeedPricesForTenant(tenantID, sheetYear, sheetMonth)
 	if validation != nil && !commit {
-		// Overlay preview sheet rates onto ledger rows on/after parsed.PriceDate
-		recounted := FeedPriceValidationSummary{Total: len(validation.Rows)}
-		for i := range validation.Rows {
-			row := &validation.Rows[i]
-			if bagRate, ok := parsed.FeedPrices[row.ItemName]; ok && bagRate > 0 && row.TransactionDate >= parsed.PriceDate {
-				if row.SheetDate == "" || parsed.PriceDate >= row.SheetDate {
-					sheetPerKg, diffPerKg, diffPct, status := EvaluateFeedPriceAlignment(row.LedgerRatePerKg, bagRate)
-					row.SheetDate = parsed.PriceDate
-					row.SheetBagRate = bagRate
-					row.SheetRatePerKg = sheetPerKg
-					row.DiffPerKg = diffPerKg
-					row.DiffPct = diffPct
-					row.Status = status
-				}
-			}
-			switch row.Status {
-			case "ALIGNED":
-				recounted.Aligned++
-			case "MISMATCH":
-				recounted.Mismatch++
-			default:
-				recounted.NoSheetRate++
-			}
-		}
-		validation.Summary = recounted
+		OverlayPreviewFeedEntries(validation, parsed.Entries)
 	}
 
 	return map[string]interface{}{
+		"sheet_type":  parsed.SheetType,
+		"provider":    parsed.Provider,
+		"start_date":  parsed.StartDate,
+		"end_date":    parsed.EndDate,
+		"days_count":  parsed.DaysCount,
 		"price_date":  parsed.PriceDate,
 		"feed_prices": parsed.FeedPrices,
-		"inserted":    parsed.Inserted,
-		"dry_run":     parsed.DryRun,
+		"entries":     parsed.Entries,
+		"checksums":   parsed.Checksums,
+		"checksum_ok": parsed.ChecksumOK,
+		"warnings":    parsed.Warnings,
+		"inserted":    inserted,
+		"dry_run":     !commit,
 		"validation":  validation,
 	}, nil
 }
@@ -653,12 +618,15 @@ func CommitDocumentUploadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var s3Bucket, s3Key, fileName, sha256Hash string
+	var s3Bucket, s3Key, fileName, fileType, sha256Hash string
+	var docYear, docMonth sql.NullInt32
+	var parseResultRaw []byte
 	err = database.DB.QueryRow(`
-		SELECT s3_bucket, s3_key, file_name, COALESCE(sha256_hash, '')
+		SELECT s3_bucket, s3_key, file_name, COALESCE(file_type, ''), COALESCE(sha256_hash, ''),
+		       document_year, document_month, parse_result
 		FROM document_uploads
 		WHERE id = $1 AND tenant_id = $2
-	`, uploadID, tenantID).Scan(&s3Bucket, &s3Key, &fileName, &sha256Hash)
+	`, uploadID, tenantID).Scan(&s3Bucket, &s3Key, &fileName, &fileType, &sha256Hash, &docYear, &docMonth, &parseResultRaw)
 	if err == sql.ErrNoRows {
 		respondWithError(w, http.StatusNotFound, "Upload record not found")
 		return
@@ -668,6 +636,112 @@ func CommitDocumentUploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := config.Load()
+
+	// Fast path for FEED_PRICE_IMAGE: commit saved preview entries without calling Textract a second time.
+	if fileType == "FEED_PRICE_IMAGE" {
+		var savedResult map[string]interface{}
+		var savedEntries []FeedPriceEntry
+		if len(parseResultRaw) > 0 {
+			_ = json.Unmarshal(parseResultRaw, &savedResult)
+			var probe struct {
+				Entries []FeedPriceEntry `json:"entries"`
+			}
+			if uErr := json.Unmarshal(parseResultRaw, &probe); uErr == nil && len(probe.Entries) > 0 {
+				savedEntries = probe.Entries
+			}
+		}
+
+		var result map[string]interface{}
+		if len(savedEntries) > 0 {
+			inserted, upErr := UpsertFeedPriceEntries(tenantID, savedEntries)
+			if upErr != nil {
+				respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save feed prices: %v", upErr))
+				return
+			}
+			InvalidateAnalyticsCache(tenantID.String())
+
+			if savedResult == nil {
+				savedResult = map[string]interface{}{}
+			}
+			sheetYear, sheetMonth := 0, 0
+			if docYear.Valid {
+				sheetYear = int(docYear.Int32)
+			}
+			if docMonth.Valid {
+				sheetMonth = int(docMonth.Int32)
+			}
+			dateRef, _ := savedResult["start_date"].(string)
+			if dateRef == "" {
+				dateRef = savedEntries[0].PriceDate
+			}
+			if tParsed, tErr := time.Parse("2006-01-02", dateRef); tErr == nil {
+				sheetYear = tParsed.Year()
+				sheetMonth = int(tParsed.Month())
+			}
+
+			validation, _ := ValidateFeedPricesForTenant(tenantID, sheetYear, sheetMonth)
+			savedResult["inserted"] = inserted
+			savedResult["dry_run"] = false
+			savedResult["upload_status"] = "COMMITTED"
+			savedResult["validation"] = validation
+			result = savedResult
+		} else {
+			uploadDir := filepath.Join(cfg.UploadPath, "staged", tenantID.String())
+			prefix := ""
+			if len(sha256Hash) >= 10 {
+				prefix = sha256Hash[:10] + "_"
+			}
+			stagedPath := filepath.Join(uploadDir, prefix+filepath.Base(fileName))
+
+			var fileBytes []byte
+			if b, readErr := os.ReadFile(stagedPath); readErr == nil {
+				fileBytes = b
+			} else {
+				objBytes, getErr := utils.S3GetObject(s3Bucket, cfg.AWSRegion, cfg.AWSProfile, s3Key)
+				if getErr != nil {
+					respondWithError(w, http.StatusInternalServerError, fmt.Sprintf("Could not retrieve feed sheet from S3 (%s): %v", s3Key, getErr))
+					return
+				}
+				fileBytes = objBytes
+			}
+			fy, fm := 0, 0
+			if docYear.Valid {
+				fy = int(docYear.Int32)
+			}
+			if docMonth.Valid {
+				fm = int(docMonth.Int32)
+			}
+			parsedResp, parseErr := runTextractFeedPriceImageParser(fileBytes, fileName, tenantID, true, fy, fm)
+			if parseErr != nil {
+				respondWithError(w, http.StatusUnprocessableEntity, parseErr.Error())
+				return
+			}
+			parsedResp["upload_id"] = uploadID
+			parsedResp["file_name"] = fileName
+			parsedResp["file_type"] = fileType
+			parsedResp["s3_bucket"] = s3Bucket
+			parsedResp["s3_key"] = s3Key
+			parsedResp["sha256_hash"] = sha256Hash
+			parsedResp["upload_status"] = "COMMITTED"
+			result = parsedResp
+		}
+
+		if resultBytes, mErr := json.Marshal(result); mErr == nil {
+			_, _ = database.DB.Exec(`
+				UPDATE document_uploads
+				SET upload_status = 'COMMITTED',
+				    parse_result = $1,
+				    updated_at = CURRENT_TIMESTAMP
+				WHERE id = $2 AND tenant_id = $3
+			`, string(resultBytes), uploadID, tenantID)
+		}
+		respondWithJSON(w, http.StatusOK, map[string]interface{}{
+			"success": true,
+			"data":    result,
+		})
+		return
+	}
+
 	uploadDir := filepath.Join(cfg.UploadPath, "staged", tenantID.String())
 	_ = os.MkdirAll(uploadDir, 0755)
 

@@ -60,6 +60,15 @@ data "aws_iam_policy_document" "documents_rw" {
       "${each.value.bucket_arn}/*"
     ]
   }
+
+  statement {
+    sid    = "AllowTextractAnalyzeFeedSheets"
+    effect = "Allow"
+    actions = [
+      "textract:AnalyzeDocument"
+    ]
+    resources = ["*"]
+  }
 }
 
 resource "aws_iam_role_policy" "documents_rw" {

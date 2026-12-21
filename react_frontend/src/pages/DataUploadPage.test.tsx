@@ -116,29 +116,29 @@ describe('DataUploadPage Import Mode selection', () => {
             },
           ],
         },
-      })
-      .mockResolvedValueOnce({
-        upload_id: 99,
-        file_name: '06_01_2026.jpeg',
-        file_type: 'FEED_PRICE_IMAGE',
-        upload_status: 'COMMITTED',
-        price_date: '2026-06-01',
-        feed_prices: { 'LAYER MASH': 2250 },
-        validation: {
-          summary: { total: 1, aligned: 1, mismatch: 0, no_sheet_rate: 0 },
-          rows: [
-            {
-              transaction_id: 201,
-              transaction_date: '2026-06-05',
-              item_name: 'LAYER MASH',
-              ledger_rate_per_kg: 30.0,
-              sheet_rate_per_kg: 30.0,
-              diff_per_kg: 0,
-              status: 'ALIGNED',
-            },
-          ],
-        },
       });
+    (adminAPI.commitUpload as jest.Mock).mockResolvedValueOnce({
+      upload_id: 99,
+      file_name: '06_01_2026.jpeg',
+      file_type: 'FEED_PRICE_IMAGE',
+      upload_status: 'COMMITTED',
+      price_date: '2026-06-01',
+      feed_prices: { 'LAYER MASH': 2250 },
+      validation: {
+        summary: { total: 1, aligned: 1, mismatch: 0, no_sheet_rate: 0 },
+        rows: [
+          {
+            transaction_id: 201,
+            transaction_date: '2026-06-05',
+            item_name: 'LAYER MASH',
+            ledger_rate_per_kg: 30.0,
+            sheet_rate_per_kg: 30.0,
+            diff_per_kg: 0,
+            status: 'ALIGNED',
+          },
+        ],
+      },
+    });
 
     const { container } = render(<DataUploadPage />);
     const input = container.querySelector('#file-upload-input') as HTMLInputElement;
@@ -156,7 +156,7 @@ describe('DataUploadPage Import Mode selection', () => {
     fireEvent.click(screen.getByText('Confirm & Save to Price History'));
 
     await waitFor(() => {
-      expect(adminAPI.uploadLedger).toHaveBeenCalledWith(file, true);
+      expect(adminAPI.commitUpload).toHaveBeenCalledWith(99);
       expect(screen.getByText('Feed Prices Saved & Validated!')).toBeInTheDocument();
     });
   });
@@ -222,5 +222,66 @@ describe('DataUploadPage Import Mode selection', () => {
     fireEvent.click(viewBtn);
 
     expect(await screen.findByText('Unable to retrieve document from S3')).toBeInTheDocument();
+  });
+
+  test('previews monthly daily-grid feed sheet with checksums and commits via commitUpload', async () => {
+    (adminAPI.uploadLedger as jest.Mock).mockResolvedValueOnce({
+      upload_id: 99,
+      file_name: '11_01_30_2026.jpeg',
+      file_type: 'FEED_PRICE_IMAGE',
+      upload_status: 'PREVIEWED',
+      sheet_type: 'MONTHLY_DAILY_GRID',
+      start_date: '2026-11-01',
+      end_date: '2026-11-30',
+      days_count: 2,
+      price_date: '2026-11-30',
+      checksum_ok: true,
+      checksums: [
+        {
+          item_name: 'LAYER MASH',
+          computed_sum: 5690,
+          sheet_sum: 5690,
+          computed_per_bag: 2845,
+          sheet_per_bag: 2845,
+          computed_per_kg: 37.933,
+          sheet_per_kg: 37.933,
+          matched: true,
+        },
+      ],
+      entries: [
+        { price_date: '2026-11-01', item_name: 'LAYER MASH', bag_rate: 2770 },
+        { price_date: '2026-11-02', item_name: 'LAYER MASH', bag_rate: 2920 },
+      ],
+      feed_prices: { 'LAYER MASH': 2920 },
+      validation: { summary: { total: 0, aligned: 0, mismatch: 0, no_sheet_rate: 0 }, rows: [] },
+    });
+    (adminAPI.commitUpload as jest.Mock).mockResolvedValueOnce({
+      upload_id: 99,
+      file_name: '11_01_30_2026.jpeg',
+      file_type: 'FEED_PRICE_IMAGE',
+      upload_status: 'COMMITTED',
+      sheet_type: 'MONTHLY_DAILY_GRID',
+      inserted: 2,
+    });
+
+    const { container } = render(<DataUploadPage />);
+    const input = container.querySelector('#file-upload-input') as HTMLInputElement;
+    const file = new File(['img'], '11_01_30_2026.jpeg', { type: 'image/jpeg' });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByText(/upload\.submitBtn/i));
+
+    await waitFor(() => {
+      expect(screen.getByText('Monthly Daily Grid (2 days • 2 rates)')).toBeInTheDocument();
+    });
+    expect(screen.getByText('✅ All column checksums verified')).toBeInTheDocument();
+    expect(screen.getAllByText('2026-11-01').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('₹2770')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Confirm & Save to Price History'));
+
+    await waitFor(() => {
+      expect(adminAPI.commitUpload).toHaveBeenCalledWith(99);
+      expect(screen.getByText('Feed Prices Saved & Validated!')).toBeInTheDocument();
+    });
   });
 });
