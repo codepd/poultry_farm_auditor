@@ -415,6 +415,10 @@ func S3PresignGetURLWithCreds(creds *AWSCredentials, bucket, region, key string,
 }
 
 func signS3Request(req *http.Request, creds *AWSCredentials, region, canonicalURI, payloadHash, amzDate, dateStamp string) {
+	signAWSRequest(req, creds, region, "s3", canonicalURI, payloadHash, amzDate, dateStamp)
+}
+
+func signAWSRequest(req *http.Request, creds *AWSCredentials, region, service, canonicalURI, payloadHash, amzDate, dateStamp string) {
 	headerMap := make(map[string]string)
 	var headerNames []string
 
@@ -449,7 +453,7 @@ func signS3Request(req *http.Request, creds *AWSCredentials, region, canonicalUR
 		payloadHash,
 	}, "\n")
 
-	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
+	credentialScope := fmt.Sprintf("%s/%s/%s/aws4_request", dateStamp, region, service)
 	stringToSign := strings.Join([]string{
 		"AWS4-HMAC-SHA256",
 		amzDate,
@@ -457,7 +461,7 @@ func signS3Request(req *http.Request, creds *AWSCredentials, region, canonicalUR
 		sha256Hex([]byte(canonicalRequest)),
 	}, "\n")
 
-	signingKey := deriveSigningKey(creds.SecretAccessKey, dateStamp, region, "s3")
+	signingKey := deriveSigningKey(creds.SecretAccessKey, dateStamp, region, service)
 	signature := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
 
 	authHeader := fmt.Sprintf(
