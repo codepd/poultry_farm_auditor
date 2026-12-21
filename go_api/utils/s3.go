@@ -34,7 +34,8 @@ var (
 	cachedCredsLock     sync.Mutex
 )
 
-// ResolveAWSCredentials resolves credentials from env vars, EKS/EC2 IMDSv2, or local AWS CLI SSO profile.
+// ResolveAWSCredentials resolves credentials from env vars, EKS Pod Identity / container metadata,
+// EKS/EC2 IMDSv2, or local AWS CLI SSO profile.
 func ResolveAWSCredentials(profile string) (*AWSCredentials, error) {
 	// 1. Check static/session environment variables first
 	ak := os.Getenv("AWS_ACCESS_KEY_ID")
@@ -58,14 +59,21 @@ func ResolveAWSCredentials(profile string) (*AWSCredentials, error) {
 		return nil, cachedCredsErr
 	}
 
-	// 2. Try EC2 / EKS Worker Node Instance Metadata Service (IMDSv2)
+	// 2. Try EKS Pod Identity / ECS Container Credentials endpoint (works with IMDSv2 hop limit = 1)
+	if creds, err := fetchContainerCredentials(); err == nil && creds != nil && creds.AccessKeyID != "" {
+		cachedCreds = creds
+		cachedCredsErr = nil
+		return creds, nil
+	}
+
+	// 3. Try EC2 / EKS Worker Node Instance Metadata Service (IMDSv2)
 	if creds, err := fetchIMDSv2Credentials(); err == nil && creds.AccessKeyID != "" {
 		cachedCreds = creds
 		cachedCredsErr = nil
 		return creds, nil
 	}
 
-	// 3. Try local AWS CLI (supports AWS SSO profiles like AdminAccess-Pradeep)
+	// 4. Try local AWS CLI (supports AWS SSO profiles like AdminAccess-Pradeep)
 	if profile == "" {
 		profile = os.Getenv("AWS_PROFILE")
 	}
@@ -75,9 +83,69 @@ func ResolveAWSCredentials(profile string) (*AWSCredentials, error) {
 		return creds, nil
 	}
 
-	cachedCredsErr = fmt.Errorf("unable to resolve AWS credentials from environment, IMDSv2, or AWS CLI profile %q", profile)
+	cachedCredsErr = fmt.Errorf("unable to resolve AWS credentials from environment, EKS Pod Identity, IMDSv2, or AWS CLI profile %q", profile)
 	cachedCredsErrUntil = time.Now().Add(30 * time.Second)
 	return nil, cachedCredsErr
+}
+
+// fetchContainerCredentials retrieves temporary credentials from EKS Pod Identity
+// (AWS_CONTAINER_CREDENTIALS_FULL_URI + AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE)
+// or ECS container credentials endpoint.
+func fetchContainerCredentials() (*AWSCredentials, error) {
+	credURI := strings.TrimSpace(os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI"))
+	if credURI == "" {
+		relURI := strings.TrimSpace(os.Getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"))
+		if relURI == "" {
+			return nil, fmt.Errorf("container credentials URI not set")
+		}
+		if !strings.HasPrefix(relURI, "/") {
+			relURI = "/" + relURI
+		}
+		credURI = "http://169.254.170.2" + relURI
+	}
+
+	var authToken string
+	if tokenFile := strings.TrimSpace(os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")); tokenFile != "" {
+		tokenBytes, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read container authorization token file: %w", err)
+		}
+		authToken = strings.TrimSpace(string(tokenBytes))
+	} else if envToken := strings.TrimSpace(os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN")); envToken != "" {
+		authToken = envToken
+	}
+
+	req, err := http.NewRequest("GET", credURI, nil)
+	if err != nil {
+		return nil, err
+	}
+	if authToken != "" {
+		req.Header.Set("Authorization", authToken)
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("container credentials endpoint returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var creds AWSCredentials
+	if err := json.NewDecoder(resp.Body).Decode(&creds); err != nil {
+		return nil, err
+	}
+	if creds.SessionToken == "" && creds.Token != "" {
+		creds.SessionToken = creds.Token
+	}
+	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		return nil, fmt.Errorf("container credentials response missing AccessKeyId or SecretAccessKey")
+	}
+	return &creds, nil
 }
 
 func fetchIMDSv2Credentials() (*AWSCredentials, error) {

@@ -69,3 +69,8 @@ output "cloudwatch_log_retention_days" {
   value       = module.cloudwatch_logs.log_retention_days
   description = "Retention period in days for EKS application logs"
 }
+
+output "pod_identity_role_arns" {
+  value       = module.pod_identity.role_arns
+  description = "IAM role ARNs bound to go-api ServiceAccounts via EKS Pod Identity"
+}

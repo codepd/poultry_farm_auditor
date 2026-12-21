@@ -5,6 +5,11 @@ metadata:
   namespace: poultry-dev
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: go-api
@@ -13,6 +18,7 @@ spec:
       labels:
         app: go-api
     spec:
+      serviceAccountName: go-api
       containers:
         - name: go-api
           image: 155139664929.dkr.ecr.ap-south-1.amazonaws.com/poultry-dev-go-api:latest
